@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IMS Pro - Inventory Management</title>
+
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            light: '#5bcbf5', // Sky Blue
+                            dark: '#182A33',  // Dark Slate
+                            gray: '#B1BABF',  // Brand Gray
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+        }
+
+        /* Print Styles */
+        @media print {
+            .no-print {
+                display: none !important;
+            }
+
+            .print-only {
+                display: block !important;
+            }
+
+            body {
+                background: white;
+            }
+
+            .page-break {
+                page-break-before: always;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // --- Constants & Data Models ---
+
+        const ROLES = {
+            ADMIN: 'Super Admin',
+            MANAGER: 'Inventory Manager',
+            OPS: 'Operations Manager',
+            PROJECT_MANAGER: 'Project Manager'
+        };
+
+        const STATUS = {
+            DRAFT: 'DRAFT',
+            PENDING: 'PENDING_APPROVAL',
+            PRE_APPROVED: 'PRE_APPROVED',
+            APPROVED: 'APPROVED',
+            ACTIVE: 'ACTIVE',
+            COMPLETED: 'COMPLETED',
+            REJECTED: 'REJECTED'
+        };
+
+        const EVENT_TYPES = {
+            INSTALLATION: { id: 'INSTALLATION', label: 'Installation', color: 'bg-sky-500' },
+            LIVE: { id: 'LIVE', label: 'Live Days', color: 'bg-emerald-500' },
+            DERIG: { id: 'DERIG', label: 'De-rig', color: 'bg-purple-500' },
+            REINSTALL: { id: 'REINSTALL', label: 'Re-install', color: 'bg-amber-500' }
+        };
+
+        const ITEM_TYPES = {
+            TOOL: 'Tools (Returnable)',
+            MACHINE: 'Machines (Returnable)',
+            CONSUMABLE: 'Consumables (Non-Returnable)'
+        };
+
+        const DEFAULT_UNITS = ['Pieces', 'Box', 'Set', 'Roll', 'Pack', 'Meter', 'Liter', 'Pair'];
+
+        const INITIAL_INVENTORY = [
+            { id: 1, name: 'Drill Set', type: 'Tools (Returnable)', unit: 'Set', total: 10, available: 10, missing: 0, damaged: 0, consumed: 0 },
+            { id: 2, name: 'Gaffer Tape', type: 'Consumables (Non-Returnable)', unit: 'Roll', total: 100, available: 100, missing: 0, damaged: 0, consumed: 0 },
+            { id: 3, name: 'Ladder', type: 'Tools (Returnable)', unit: 'Pieces', total: 5, available: 5, missing: 0, damaged: 0, consumed: 0 }
+        ];
+
+        // --- Icons Helper ---
+        const Icon = ({ name, className }) => {
+            useEffect(() => { lucide.createIcons(); }, [name]);
+            return <i data-lucide={name} className={className}></i>;
+        };
+
+        // --- UI Components ---
+        const Button = ({ children, onClick, variant = 'primary', className = '', ...props }) => {
+            const variants = {
+                primary: 'bg-brand-light text-brand-dark hover:brightness-110 font-semibold',
+                secondary: 'bg-white border border-gray-300 text-gray-700 hover:bg-gray-50',
+                danger: 'bg-rose-500 text-white hover:bg-rose-600',
+                success: 'bg-emerald-500 text-white hover:bg-emerald-600',
+            };
+            return (
+                <button onClick={onClick} className={`px-4 py-2 rounded-lg transition-all flex items-center gap-2 ${variants[variant]} ${className}`} {...props}>
+                    {children}
+                </button>
+            );
+        };
+
+        const Badge = ({ children, color = 'gray' }) => {
+            const colors = {
+                gray: 'bg-gray-100 text-gray-700',
+                blue: 'bg-sky-100 text-sky-700',
+                green: 'bg-emerald-100 text-emerald-700',
+                yellow: 'bg-amber-100 text-amber-700',
+                red: 'bg-rose-100 text-rose-700',
+            };
+            return <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${colors[color]}`}>{children}</span>;
+        };
+
+        // --- Main App ---
+
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [view, setView] = useState('DASHBOARD');
+            const [inventory, setInventory] = useState(() => JSON.parse(localStorage.getItem('ims_inventory')) || INITIAL_INVENTORY);
+            const [requests, setRequests] = useState(() => JSON.parse(localStorage.getItem('ims_requests')) || []);
+            const [selectedRequest, setSelectedRequest] = useState(null);
+            const [repairedCount, setRepairedCount] = useState(() => parseInt(localStorage.getItem('ims_repaired_count')) || 0);
+            const [categories, setCategories] = useState(() => JSON.parse(localStorage.getItem('ims_categories')) || DEFAULT_UNITS);
+
+            useEffect(() => { localStorage.setItem('ims_inventory', JSON.stringify(inventory)); }, [inventory]);
+            useEffect(() => { localStorage.setItem('ims_requests', JSON.stringify(requests)); }, [requests]);
+            useEffect(() => { localStorage.setItem('ims_repaired_count', repairedCount); }, [repairedCount]);
+            useEffect(() => { localStorage.setItem('ims_categories', JSON.stringify(categories)); }, [categories]);
+
+            // Handlers
+            const handleItemAction = (req, itemId, qty, actionType) => {
+                // Update Request Item State
+                setRequests(prev => prev.map(r => {
+                    if (r.id !== req.id) return r;
+                    return {
+                        ...r,
+                        items: r.items.map(i => {
+                            if (i.id !== itemId) return i;
+                            return {
+                                ...i,
+                                returned: actionType === 'RETURN' ? (i.returned || 0) + qty : i.returned,
+                                missing: actionType === 'MISSING' ? (i.missing || 0) + qty : i.missing,
+                                damaged: actionType === 'DAMAGED' ? (i.damaged || 0) + qty : i.damaged,
+                                consumed: actionType === 'CONSUMED' ? (i.consumed || 0) + qty : i.consumed
+                            };
+                        })
+                    };
+                }));
+
+                // Update Inventory State
+                setInventory(prev => prev.map(item => {
+                    if (item.id !== itemId) return item;
+
+                    if (actionType === 'RETURN') return { ...item, available: item.available + qty };
+
+                    // All these reduce the Active Stock (Total). 
+                    // Missing -> Gone. Consumed -> Gone. Damaged -> In 'Damaged' pile (fixable?).
+                    if (actionType === 'MISSING') return { ...item, total: item.total - qty, missing: (item.missing || 0) + qty };
+                    if (actionType === 'CONSUMED') return { ...item, total: item.total - qty, consumed: (item.consumed || 0) + qty };
+                    if (actionType === 'DAMAGED') return { ...item, total: item.total - qty, damaged: (item.damaged || 0) + qty };
+
+                    return item;
+                }));
+            };
+
+            const handleRepairItem = (itemId) => {
+                setInventory(prev => prev.map(item => {
+                    if (item.id !== itemId || !item.damaged) return item;
+                    return {
+                        ...item,
+                        damaged: item.damaged - 1,
+                        total: item.total + 1,
+                        available: item.available + 1
+                    };
+                }));
+                setRepairedCount(c => c + 1);
+            };
+
+            if (!user) return <LoginScreen onLogin={(role) => { setUser({ name: 'Test User', role }); setView('DASHBOARD'); }} />;
+
+            return (
+                <div className="min-h-screen bg-slate-50 flex flex-col">
+                    <Navbar user={user} onLogout={() => setUser(null)} setView={setView} currentView={view} />
+                    <main className="flex-1 p-6 overflow-auto">
+                        <div className="max-w-7xl mx-auto">
+                            {view === 'DASHBOARD' && <Dashboard inventory={inventory} requests={requests} repairedCount={repairedCount} setView={setView} />}
+                            {view === 'INVENTORY' && <InventoryManager inventory={inventory} setInventory={setInventory} user={user} onRepair={handleRepairItem} categories={categories} setCategories={setCategories} />}
+                            {view === 'REQUESTS' && <RequestsView requests={requests} user={user} inventory={inventory} onCreate={r => setRequests([r, ...requests])} onSelect={setSelectedRequest} />}
+                            {view === 'REPORTS' && <ReportsView requests={requests} inventory={inventory} repairedCount={repairedCount} />}
+                        </div>
+                    </main>
+                    {selectedRequest && (
+                        <RequestDetailsModal
+                            request={selectedRequest}
+                            inventory={inventory}
+                            user={user}
+                            onClose={() => setSelectedRequest(null)}
+                            onStatusChange={(req, status) => {
+                                // Logic for stock deduction on PRE_APPROVED
+                                if (status === STATUS.PRE_APPROVED && req.status !== STATUS.PRE_APPROVED) {
+                                    setInventory(prev => prev.map(i => {
+                                        const rItem = req.items.find(ri => ri.id === i.id);
+                                        return rItem ? { ...i, available: i.available - rItem.quantity } : i;
+                                    }));
+                                }
+                                // Restore logic can be added here
+                                setRequests(prev => prev.map(r => r.id === req.id ? { ...r, status } : r));
+                                setSelectedRequest({ ...req, status });
+                            }}
+                            onItemAction={(req, id, qty, type) => {
+                                handleItemAction(req, id, qty, type);
+                                // Hack to update local modal state visualization
+                                setSelectedRequest(prev => ({
+                                    ...prev,
+                                    items: prev.items.map(i => i.id === id ? {
+                                        ...i,
+                                        returned: type === 'RETURN' ? (i.returned || 0) + qty : i.returned,
+                                        missing: type === 'MISSING' ? (i.missing || 0) + qty : i.missing,
+                                        damaged: type === 'DAMAGED' ? (i.damaged || 0) + qty : i.damaged,
+                                        consumed: type === 'CONSUMED' ? (i.consumed || 0) + qty : i.consumed
+                                    } : i)
+                                }));
+                            }}
+                            onAssign={(reqId, itemId, person, qty) => {
+                                const updater = prev => prev.map(r => {
+                                    if (r.id !== reqId) return r;
+                                    return {
+                                        ...r,
+                                        items: r.items.map(i => {
+                                            if (i.id !== itemId) return i;
+                                            const existing = (i.assignments || []).find(a => a.person === person);
+                                            const updatedAssignments = existing
+                                                ? (i.assignments || []).map(a => a.person === person ? { ...a, qty: a.qty + qty } : a)
+                                                : [...(i.assignments || []), { person, qty }];
+                                            return { ...i, assignments: updatedAssignments };
+                                        })
+                                    };
+                                });
+                                setRequests(updater);
+                                setSelectedRequest(prev => {
+                                    const updated = updater([prev])[0];
+                                    return updated;
+                                });
+                            }}
+                            onRemoveAssignment={(reqId, itemId, person) => {
+                                const updater = prev => prev.map(r => {
+                                    if (r.id !== reqId) return r;
+                                    return {
+                                        ...r,
+                                        items: r.items.map(i => {
+                                            if (i.id !== itemId) return i;
+                                            return { ...i, assignments: (i.assignments || []).filter(a => a.person !== person) };
+                                        })
+                                    };
+                                });
+                                setRequests(updater);
+                                setSelectedRequest(prev => {
+                                    const updated = updater([prev])[0];
+                                    return updated;
+                                });
+                            }}
+                        />
+                    )}
+                </div>
+            );
+        };
+
+        // --- Sub-Components ---
+
+        const LoginScreen = ({ onLogin }) => (
+            <div className="min-h-screen flex items-center justify-center">
+                <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md text-center">
+                    <h1 className="text-4xl font-bold text-brand-dark mb-8">IMS <span className="text-brand-light italic">Pro</span></h1>
+                    <div className="grid grid-cols-2 gap-4">
+                        {Object.values(ROLES).map(role => (
+                            <button key={role} onClick={() => onLogin(role)} className="p-4 border rounded-xl hover:border-brand-light text-left group">
+                                <div className="font-bold text-gray-700 group-hover:text-brand-dark">{role}</div>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            </div>
+        );
+
+        const Navbar = ({ user, onLogout, setView, currentView }) => (
+            <nav className="bg-white border-b sticky top-0 z-30 px-6 h-16 flex items-center justify-between no-print">
+                <div className="flex items-center gap-8 font-bold text-xl text-brand-dark cursor-pointer" onClick={() => setView('DASHBOARD')}>
+                    IMS <span className="text-brand-light italic">Pro</span>
+                </div>
+                <div className="flex gap-2">
+                    {['DASHBOARD', 'INVENTORY', 'REQUESTS', 'REPORTS'].map(v => (
+                        <button key={v} onClick={() => setView(v)} className={`px-4 py-2 rounded-lg text-sm font-medium ${currentView === v ? 'bg-brand-light/10 text-brand-dark' : 'text-gray-500 hover:bg-gray-50'}`}>{v}</button>
+                    ))}
+                </div>
+                <div className="flex items-center gap-4">
+                    <div className="text-right text-xs">
+                        <div className="font-bold text-brand-dark">{user.name}</div>
+                        <div className="text-brand-light">{user.role}</div>
+                    </div>
+                    <button onClick={onLogout}><Icon name="log-out" className="w-5 h-5 text-gray-400 hover:text-red-500" /></button>
+                </div>
+            </nav>
+        );
+
+        const Dashboard = ({ inventory, requests, repairedCount, setView }) => {
+            const stats = {
+                active: requests.filter(r => r.status === STATUS.ACTIVE).length,
+                missing: requests.reduce((acc, r) => acc + r.items.reduce((s, i) => s + (i.missing || 0), 0), 0),
+                damaged: inventory.reduce((acc, i) => acc + (i.damaged || 0), 0),
+                repaired: repairedCount,
+                consumed: requests.reduce((acc, r) => acc + r.items.reduce((s, i) => s + (i.consumed || 0), 0), 0),
+            };
+
+            return (
+                <div className="space-y-6">
+                    <h2 className="text-2xl font-bold text-brand-dark">Overview</h2>
+                    <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
+                        <div className="bg-white p-6 rounded-xl border-l-4 border-emerald-500 shadow-sm">
+                            <div className="text-xs font-bold uppercase text-gray-400">Active Jobs</div>
+                            <div className="text-3xl font-bold text-brand-dark mt-2">{stats.active}</div>
+                        </div>
+                        <div className="bg-white p-6 rounded-xl border-l-4 border-rose-500 shadow-sm cursor-pointer" onClick={() => setView('REPORTS')}>
+                            <div className="text-xs font-bold uppercase text-gray-400">Missing Items</div>
+                            <div className="text-3xl font-bold text-rose-600 mt-2">{stats.missing}</div>
+                        </div>
+                        <div className="bg-white p-6 rounded-xl border-l-4 border-amber-500 shadow-sm">
+                            <div className="text-xs font-bold uppercase text-gray-400">Damaged (In Stock)</div>
+                            <div className="text-3xl font-bold text-amber-600 mt-2">{stats.damaged}</div>
+                        </div>
+                        <div className="bg-white p-6 rounded-xl border-l-4 border-brand-light shadow-sm">
+                            <div className="text-xs font-bold uppercase text-gray-400">Repaired (Total)</div>
+                            <div className="text-3xl font-bold text-brand-dark mt-2">{stats.repaired}</div>
+                        </div>
+                        <div className="bg-white p-6 rounded-xl border-l-4 border-gray-400 shadow-sm">
+                            <div className="text-xs font-bold uppercase text-gray-400">Consumed</div>
+                            <div className="text-3xl font-bold text-gray-600 mt-2">{stats.consumed}</div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const InventoryManager = ({ inventory, setInventory, user, onRepair, categories, setCategories }) => {
+            const [newItem, setNewItem] = useState({ name: '', type: 'Tools (Returnable)', unit: 'Pieces', total: 0 });
+            const canEdit = [ROLES.ADMIN, ROLES.MANAGER].includes(user.role);
+            const [uploadPreview, setUploadPreview] = useState(null);
+            const [uploadError, setUploadError] = useState('');
+            const [editingItem, setEditingItem] = useState(null);
+            const [showCategoryMgr, setShowCategoryMgr] = useState(false);
+            const [newCategory, setNewCategory] = useState('');
+
+            const VALID_TYPES = Object.values(ITEM_TYPES);
+
+            const downloadTemplate = () => {
+                const csvContent = "Name,Type,Unit,Quantity\nExample Drill,Tools (Returnable),Set,10\nExample Tape,Consumables (Non-Returnable),Roll,50\nExample Generator,Machines (Returnable),Pieces,3";
+                const blob = new Blob([csvContent], { type: 'text/csv' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url; a.download = 'inventory_upload_template.csv'; a.click();
+                URL.revokeObjectURL(url);
+            };
+
+            const handleFileUpload = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                setUploadError('');
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    try {
+                        const lines = evt.target.result.split('\n').map(l => l.trim()).filter(l => l);
+                        if (lines.length < 2) { setUploadError('CSV must have a header row and at least one data row.'); return; }
+
+                        const header = lines[0].split(',').map(h => h.trim().toLowerCase());
+                        const nameIdx = header.indexOf('name');
+                        const typeIdx = header.indexOf('type');
+                        const qtyIdx = header.indexOf('quantity');
+                        const unitIdx = header.indexOf('unit');
+
+                        if (nameIdx === -1 || typeIdx === -1 || qtyIdx === -1) {
+                            setUploadError('CSV must have columns: Name, Type, Quantity (Unit is optional)'); return;
+                        }
+
+                        const parsed = [];
+                        const errors = [];
+                        for (let i = 1; i < lines.length; i++) {
+                            const cols = lines[i].split(',').map(c => c.trim());
+                            const name = cols[nameIdx];
+                            const type = cols[typeIdx];
+                            const qty = parseInt(cols[qtyIdx]);
+                            const unit = unitIdx !== -1 && cols[unitIdx] ? cols[unitIdx] : 'Pieces';
+
+                            if (!name) { errors.push(`Row ${i + 1}: Missing name`); continue; }
+                            if (!VALID_TYPES.includes(type)) { errors.push(`Row ${i + 1}: Invalid type "${type}"`); continue; }
+                            if (isNaN(qty) || qty < 1) { errors.push(`Row ${i + 1}: Invalid quantity`); continue; }
+                            parsed.push({ name, type, unit, total: qty });
+                        }
+
+                        if (errors.length > 0 && parsed.length === 0) { setUploadError(errors.join('\n')); return; }
+                        setUploadPreview({ items: parsed, warnings: errors });
+                    } catch (err) { setUploadError('Failed to parse file. Please use a valid CSV format.'); }
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+            };
+
+            const confirmUpload = () => {
+                const newItems = uploadPreview.items.map((item, i) => ({
+                    id: Date.now() + i,
+                    name: item.name,
+                    type: item.type,
+                    unit: item.unit || 'Pieces',
+                    total: item.total,
+                    available: item.total,
+                    missing: 0,
+                    damaged: 0,
+                    consumed: 0
+                }));
+                setInventory([...inventory, ...newItems]);
+                setUploadPreview(null);
+            };
+
+            const handleSaveEdit = () => {
+                setInventory(prev => prev.map(item => {
+                    if (item.id !== editingItem.id) return item;
+                    const stockDiff = editingItem.total - item.total;
+                    return {
+                        ...item,
+                        name: editingItem.name,
+                        type: editingItem.type,
+                        unit: editingItem.unit,
+                        total: editingItem.total,
+                        available: item.available + stockDiff
+                    };
+                }));
+                setEditingItem(null);
+            };
+
+            const handleDeleteItem = (itemId) => {
+                if (confirm('Are you sure you want to delete this item?')) {
+                    setInventory(prev => prev.filter(i => i.id !== itemId));
+                }
+            };
+
+            const handleAddCategory = () => {
+                const trimmed = newCategory.trim();
+                if (trimmed && !categories.includes(trimmed)) {
+                    setCategories([...categories, trimmed]);
+                    setNewCategory('');
+                }
+            };
+
+            const handleRemoveCategory = (cat) => {
+                if (confirm(`Remove unit "${cat}"?`)) {
+                    setCategories(categories.filter(c => c !== cat));
+                }
+            };
+
+            return (
+                <div className="space-y-6">
+                    <div className="flex justify-between items-center flex-wrap gap-3">
+                        <h2 className="text-2xl font-bold text-brand-dark">Inventory</h2>
+                        {canEdit && <div className="flex gap-2 items-center flex-wrap">
+                            <div className="bg-white p-2 rounded-lg border flex gap-2 items-center">
+                                <input placeholder="Item Name" className="p-1.5 border rounded text-sm w-32" value={newItem.name} onChange={e => setNewItem({ ...newItem, name: e.target.value })} />
+                                <select className="p-1.5 border rounded text-sm" value={newItem.type} onChange={e => setNewItem({ ...newItem, type: e.target.value })}>
+                                    {VALID_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                                </select>
+                                <select className="p-1.5 border rounded text-sm" value={newItem.unit} onChange={e => setNewItem({ ...newItem, unit: e.target.value })}>
+                                    {categories.map(u => <option key={u} value={u}>{u}</option>)}
+                                </select>
+                                <input type="number" placeholder="Qty" className="w-16 p-1.5 border rounded text-sm" value={newItem.total} onChange={e => setNewItem({ ...newItem, total: parseInt(e.target.value) || 0 })} />
+                                <Button onClick={() => { if (!newItem.name) return; setInventory([...inventory, { id: Date.now(), ...newItem, available: newItem.total, missing: 0, damaged: 0, consumed: 0 }]); setNewItem({ name: '', type: 'Tools (Returnable)', unit: 'Pieces', total: 0 }); }}>Add</Button>
+                            </div>
+                            <div className="flex gap-2">
+                                <label className="px-4 py-2 rounded-lg bg-brand-dark text-white font-semibold cursor-pointer hover:opacity-90 transition-opacity flex items-center gap-2 text-sm">
+                                    <Icon name="upload" className="w-4 h-4" /> Mass Upload
+                                    <input type="file" accept=".csv" onChange={handleFileUpload} className="hidden" />
+                                </label>
+                                <button onClick={downloadTemplate} className="px-3 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 transition-colors text-sm flex items-center gap-1" title="Download CSV Template">
+                                    <Icon name="download" className="w-4 h-4" /> Template
+                                </button>
+                                <button onClick={() => setShowCategoryMgr(!showCategoryMgr)} className={`px-3 py-2 rounded-lg border text-sm flex items-center gap-1 transition-colors ${showCategoryMgr ? 'bg-brand-light/10 border-brand-light text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
+                                    <Icon name="tags" className="w-4 h-4" /> Units
+                                </button>
+                            </div>
+                        </div>}
+                    </div>
+
+                    {/* Category / Unit Manager */}
+                    {showCategoryMgr && canEdit && (
+                        <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+                            <div className="flex items-center justify-between mb-4">
+                                <h3 className="font-bold text-brand-dark">Unit Categories</h3>
+                                <button onClick={() => setShowCategoryMgr(false)} className="text-gray-400 hover:text-gray-600"><Icon name="x" className="w-4 h-4" /></button>
+                            </div>
+                            <div className="flex flex-wrap gap-2 mb-4">
+                                {categories.map(cat => (
+                                    <span key={cat} className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 rounded-full text-sm font-medium text-brand-dark">
+                                        {cat}
+                                        <button onClick={() => handleRemoveCategory(cat)} className="text-gray-400 hover:text-rose-500 transition-colors" title="Remove">
+                                            <Icon name="x" className="w-3 h-3" />
+                                        </button>
+                                    </span>
+                                ))}
+                            </div>
+                            <div className="flex gap-2">
+                                <input placeholder="New unit name..." className="flex-1 p-2 border border-gray-300 rounded-lg text-sm focus:ring-1 focus:ring-brand-light focus:border-brand-light outline-none" value={newCategory} onChange={e => setNewCategory(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleAddCategory()} />
+                                <Button onClick={handleAddCategory}>Add Unit</Button>
+                            </div>
+                        </div>
+                    )}
+
+                    {uploadError && (
+                        <div className="bg-rose-50 border border-rose-200 text-rose-700 p-4 rounded-xl text-sm whitespace-pre-line">
+                            <strong>Upload Error:</strong> {uploadError}
+                        </div>
+                    )}
+
+                    {uploadPreview && (
+                        <div className="bg-white border-2 border-brand-light rounded-xl p-6 shadow-lg">
+                            <div className="flex justify-between items-center mb-4">
+                                <h3 className="text-lg font-bold text-brand-dark">Preview Upload — {uploadPreview.items.length} items</h3>
+                                <div className="flex gap-2">
+                                    <Button onClick={confirmUpload}>Confirm & Add All</Button>
+                                    <Button variant="secondary" onClick={() => setUploadPreview(null)}>Cancel</Button>
+                                </div>
+                            </div>
+                            {uploadPreview.warnings.length > 0 && (
+                                <div className="bg-amber-50 border border-amber-200 text-amber-700 p-3 rounded-lg text-xs mb-4">
+                                    <strong>Warnings (skipped rows):</strong><br />{uploadPreview.warnings.join(', ')}
+                                </div>
+                            )}
+                            <table className="w-full text-sm">
+                                <thead className="bg-gray-50 border-b">
+                                    <tr>
+                                        <th className="px-4 py-2 text-left text-xs font-bold uppercase text-gray-500">#</th>
+                                        <th className="px-4 py-2 text-left text-xs font-bold uppercase text-gray-500">Name</th>
+                                        <th className="px-4 py-2 text-left text-xs font-bold uppercase text-gray-500">Type</th>
+                                        <th className="px-4 py-2 text-left text-xs font-bold uppercase text-gray-500">Unit</th>
+                                        <th className="px-4 py-2 text-right text-xs font-bold uppercase text-gray-500">Quantity</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {uploadPreview.items.map((item, idx) => (
+                                        <tr key={idx} className="hover:bg-slate-50">
+                                            <td className="px-4 py-2 text-gray-400">{idx + 1}</td>
+                                            <td className="px-4 py-2 font-medium text-brand-dark">{item.name}</td>
+                                            <td className="px-4 py-2 text-brand-light text-xs">{item.type}</td>
+                                            <td className="px-4 py-2 text-gray-500 text-xs">{item.unit}</td>
+                                            <td className="px-4 py-2 text-right font-bold">{item.total}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+
+                    {/* Main Inventory Table */}
+                    <div className="bg-white rounded-xl border overflow-hidden">
+                        <table className="w-full text-sm">
+                            <thead className="bg-gray-50 border-b">
+                                <tr>
+                                    <th className="px-6 py-3 text-left">Item Name</th>
+                                    <th className="px-6 py-3 text-left">Unit</th>
+                                    <th className="px-6 py-3 text-center">Available</th>
+                                    <th className="px-6 py-3 text-center">Total</th>
+                                    <th className="px-6 py-3 text-center text-rose-600">Missing</th>
+                                    <th className="px-6 py-3 text-center text-amber-600">Damaged</th>
+                                    <th className="px-6 py-3 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                                {inventory.map(item => (
+                                    <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                                        <td className="px-6 py-3 font-medium">{item.name} <div className="text-xs text-brand-light">{item.type}</div></td>
+                                        <td className="px-6 py-3 text-gray-500 text-sm">{item.unit || 'Pieces'}</td>
+                                        <td className="px-6 py-3 text-center font-bold">{item.available}</td>
+                                        <td className="px-6 py-3 text-center text-gray-500">{item.total}</td>
+                                        <td className="px-6 py-3 text-center text-rose-600">{item.missing || '-'}</td>
+                                        <td className="px-6 py-3 text-center text-amber-600 font-bold">{item.damaged || '-'}</td>
+                                        <td className="px-6 py-3 text-right">
+                                            <div className="flex gap-1 justify-end">
+                                                {canEdit && (
+                                                    <button onClick={() => setEditingItem({ ...item })} className="p-1.5 rounded-lg text-brand-light hover:bg-brand-light/10 transition-colors" title="Edit">
+                                                        <Icon name="pencil" className="w-4 h-4" />
+                                                    </button>
+                                                )}
+                                                {canEdit && (
+                                                    <button onClick={() => handleDeleteItem(item.id)} className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-50 transition-colors" title="Delete">
+                                                        <Icon name="trash-2" className="w-4 h-4" />
+                                                    </button>
+                                                )}
+                                                {(item.damaged || 0) > 0 && canEdit && (
+                                                    <Button size="sm" variant="success" onClick={() => onRepair(item.id)} className="text-xs py-1">
+                                                        Repair 1
+                                                    </Button>
+                                                )}
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    {/* Edit Item Modal */}
+                    {editingItem && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-2xl w-full max-w-lg p-6 shadow-2xl">
+                                <div className="flex justify-between items-center mb-6">
+                                    <h3 className="text-xl font-bold text-brand-dark">Edit Item</h3>
+                                    <button onClick={() => setEditingItem(null)} className="text-gray-400 hover:text-gray-700"><Icon name="x" className="w-5 h-5" /></button>
+                                </div>
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="block text-xs font-bold uppercase text-gray-500 mb-1.5">Item Name</label>
+                                        <input className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-1 focus:ring-brand-light focus:border-brand-light outline-none" value={editingItem.name} onChange={e => setEditingItem({ ...editingItem, name: e.target.value })} />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-xs font-bold uppercase text-gray-500 mb-1.5">Type</label>
+                                            <select className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-1 focus:ring-brand-light focus:border-brand-light outline-none" value={editingItem.type} onChange={e => setEditingItem({ ...editingItem, type: e.target.value })}>
+                                                {VALID_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-bold uppercase text-gray-500 mb-1.5">Unit</label>
+                                            <select className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-1 focus:ring-brand-light focus:border-brand-light outline-none" value={editingItem.unit || 'Pieces'} onChange={e => setEditingItem({ ...editingItem, unit: e.target.value })}>
+                                                {categories.map(u => <option key={u} value={u}>{u}</option>)}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-bold uppercase text-gray-500 mb-1.5">Total Stock</label>
+                                        <input type="number" className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-1 focus:ring-brand-light focus:border-brand-light outline-none" value={editingItem.total} onChange={e => setEditingItem({ ...editingItem, total: parseInt(e.target.value) || 0 })} />
+                                        <p className="text-xs text-gray-400 mt-1">Changing total stock will adjust available count proportionally.</p>
+                                    </div>
+                                </div>
+                                <div className="flex gap-3 mt-6 pt-4 border-t">
+                                    <Button onClick={handleSaveEdit} className="flex-1 justify-center">Save Changes</Button>
+                                    <Button variant="secondary" onClick={() => setEditingItem(null)}>Cancel</Button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const RequestsView = ({ requests, user, inventory, onCreate, onSelect }) => {
+            const [isFormOpen, setIsFormOpen] = useState(false);
+            const [formData, setFormData] = useState({ clientName: '', eventName: '', eventType: 'INSTALLATION', items: [] });
+
+            const handleFormSubmit = () => {
+                onCreate({ ...formData, id: Date.now(), status: STATUS.PENDING, createdAt: new Date().toISOString() });
+                setIsFormOpen(false);
+            };
+
+            if (isFormOpen) return (
+                <div className="bg-white p-6 rounded-xl border">
+                    <h3 className="text-xl font-bold mb-4">New Request</h3>
+                    <div className="grid grid-cols-2 gap-4 mb-4">
+                        <input className="border p-2 rounded" placeholder="Event Name" value={formData.eventName} onChange={e => setFormData({ ...formData, eventName: e.target.value })} />
+                        <input className="border p-2 rounded" placeholder="Client Name" value={formData.clientName} onChange={e => setFormData({ ...formData, clientName: e.target.value })} />
+                        <input className="border p-2 rounded" placeholder="Quote #" value={formData.quoteNumber} onChange={e => setFormData({ ...formData, quoteNumber: e.target.value })} />
+                        <input className="border p-2 rounded" placeholder="Account Manager" value={formData.accountManager} onChange={e => setFormData({ ...formData, accountManager: e.target.value })} />
+                        <input type="date" className="border p-2 rounded" value={formData.startDate} onChange={e => setFormData({ ...formData, startDate: e.target.value })} />
+                        <input type="date" className="border p-2 rounded" value={formData.endDate} onChange={e => setFormData({ ...formData, endDate: e.target.value })} />
+                    </div>
+                    <div className="mb-4">
+                        <h4 className="font-bold mb-2">Items</h4>
+                        <div className="grid grid-cols-3 gap-2">
+                            {inventory.map(item => (
+                                <button key={item.id} onClick={() => {
+                                    const exist = formData.items.find(i => i.id === item.id);
+                                    if (exist) setFormData({ ...formData, items: formData.items.map(i => i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i) });
+                                    else setFormData({ ...formData, items: [...formData.items, { ...item, quantity: 1 }] });
+                                }} className="p-2 border rounded hover:bg-slate-50 text-left text-sm flex justify-between">
+                                    <span>{item.name}</span>
+                                    <span className="font-bold text-brand-light">+</span>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="mb-4 bg-slate-50 p-4 rounded">
+                        <h4 className="font-bold text-xs uppercase text-gray-500 mb-2">Cart</h4>
+                        {formData.items.map(i => <div key={i.id} className="flex justify-between text-sm border-b py-1"><span>{i.name}</span><span className="font-bold">x{i.quantity}</span></div>)}
+                    </div>
+                    <div className="flex gap-2">
+                        <Button onClick={handleFormSubmit}>Submit Request</Button>
+                        <Button variant="secondary" onClick={() => setIsFormOpen(false)}>Cancel</Button>
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="space-y-4">
+                    <div className="flex justify-between">
+                        <h2 className="text-2xl font-bold text-brand-dark">Requests</h2>
+                        {user.role === ROLES.PROJECT_MANAGER && <Button onClick={() => setIsFormOpen(true)}>New Request</Button>}
+                    </div>
+                    {requests.map(req => (
+                        <div key={req.id} onClick={() => onSelect(req)} className="bg-white p-4 rounded-xl border flex justify-between items-center cursor-pointer hover:shadow-md">
+                            <div className="flex gap-4 items-center">
+                                <div className={`w-2 h-12 rounded-full ${EVENT_TYPES[req.eventType]?.color}`}></div>
+                                <div>
+                                    <div className="font-bold">{req.eventName}</div>
+                                    <div className="text-xs text-gray-500">{req.clientName} | {new Date(req.createdAt).toLocaleDateString()}</div>
+                                </div>
+                            </div>
+                            <Badge color={req.status === 'APPROVED' ? 'green' : req.status === 'PENDING_APPROVAL' ? 'yellow' : 'gray'}>{req.status}</Badge>
+                        </div>
+                    ))}
+                </div>
+            );
+        };
+
+        const ReportsView = ({ requests }) => (
+            <div className="space-y-8">
+                <div className="flex justify-between no-print"><h2 className="text-2xl font-bold">Incidents Report</h2><Button variant="secondary" onClick={() => window.print()}>Print</Button></div>
+                {requests.filter(r => r.items.some(i => (i.missing || 0) > 0)).map(req => (
+                    <div key={req.id} className="bg-white p-8 border rounded-xl page-break">
+                        <div className="flex justify-between items-center mb-6 border-b pb-4">
+                            <h3 className="text-2xl font-bold text-rose-600">Missing Items Report</h3>
+                            <div className="text-right">
+                                <div className={`px-3 py-1 rounded-full text-white font-bold text-sm inline-block mb-1 ${EVENT_TYPES[req.eventType]?.color || 'bg-gray-500'}`}>
+                                    {EVENT_TYPES[req.eventType]?.label || req.eventType}
+                                </div>
+                                <div className="text-gray-500 text-sm">Ref: #{req.quoteNumber}</div>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-x-12 gap-y-4 mb-8 text-sm">
+                            <div className="space-y-1">
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Client:</span> <span className="col-span-2 font-medium">{req.clientName}</span></div>
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Event Name:</span> <span className="col-span-2 font-medium">{req.eventName}</span></div>
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Location:</span> <span className="col-span-2 font-medium">{req.location}</span></div>
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Event Time:</span> <span className="col-span-2 font-medium">{req.time || 'N/A'}</span></div>
+                            </div>
+                            <div className="space-y-1">
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Start Date:</span> <span className="col-span-2 font-medium">{req.startDate}</span></div>
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">End Date:</span> <span className="col-span-2 font-medium">{req.endDate}</span></div>
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Return Date:</span> <span className="col-span-2 font-medium">{req.returnDate}</span></div>
+                            </div>
+                            <div className="col-span-2 border-t pt-4 grid grid-cols-2 gap-12">
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Account Mgr:</span> <span className="col-span-2 font-bold">{req.accountManager}</span></div>
+                                <div className="grid grid-cols-3"><span className="text-gray-500 font-semibold uppercase text-xs pt-1">Project Mgr:</span> <span className="col-span-2 font-bold">{req.projectManager}</span></div>
+                            </div>
+                        </div>
+
+                        <table className="w-full mb-8 border-t border-b border-gray-200">
+                            <thead className="bg-gray-50">
+                                <tr>
+                                    <th className="text-left py-3 px-4 font-bold uppercase text-xs text-gray-500">Item Name</th>
+                                    <th className="text-right py-3 px-4 font-bold uppercase text-xs text-gray-500">Missing Qty</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                                {req.items.filter(i => (i.missing || 0) > 0).map(i => (
+                                    <tr key={i.id}>
+                                        <td className="py-3 px-4 font-medium">
+                                            {i.name}
+                                            {(i.assignments || []).length > 0 && (
+                                                <div className="text-xs text-gray-500 mt-1">
+                                                    Assigned to: {i.assignments.map(a => `${a.person} (${a.qty})`).join(', ')}
+                                                </div>
+                                            )}
+                                        </td>
+                                        <td className="py-3 px-4 text-right font-bold text-rose-600">{i.missing}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+
+                        <div className="grid grid-cols-2 gap-12 mt-16 pt-8">
+                            <div><div className="h-0.5 bg-gray-300 w-full mb-2"></div><div className="text-xs text-gray-500 uppercase font-bold tracking-wider">Project Manager Signature</div></div>
+                            <div><div className="h-0.5 bg-gray-300 w-full mb-2"></div><div className="text-xs text-gray-500 uppercase font-bold tracking-wider">Ops Manager Signature</div></div>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        );
+
+        const RequestDetailsModal = ({ request, inventory, user, onClose, onStatusChange, onItemAction, onAssign, onRemoveAssignment }) => {
+            const isManager = user.role === ROLES.MANAGER;
+            const isPM = user.role === ROLES.PROJECT_MANAGER;
+            const canAssign = isPM && [STATUS.APPROVED, STATUS.ACTIVE].includes(request.status);
+            const canViewAssignments = [ROLES.MANAGER, ROLES.ADMIN, ROLES.OPS, ROLES.PROJECT_MANAGER].includes(user.role);
+            const [assignInputs, setAssignInputs] = useState({});
+
+            const handleAssignSubmit = (itemId) => {
+                const input = assignInputs[itemId];
+                if (!input || !input.person || !input.qty || input.qty < 1) return;
+                onAssign(request.id, itemId, input.person.trim(), input.qty);
+                setAssignInputs(prev => ({ ...prev, [itemId]: { person: '', qty: 1 } }));
+            };
+
+            return (
+                <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                    <div className="bg-white rounded-2xl w-full max-w-5xl max-h-[90vh] overflow-auto p-6 flex flex-col">
+                        <div className="flex justify-between mb-6">
+                            <h2 className="text-2xl font-bold">{request.eventName} <span className="text-gray-400 text-lg">#{request.id}</span></h2>
+                            <button onClick={onClose}><Icon name="x" className="w-6 h-6" /></button>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-6">
+                            <div className="col-span-2 space-y-4">
+                                <table className="w-full text-sm">
+                                    <thead className="bg-gray-50"><tr className="text-left"><th className="p-2">Item</th><th className="p-2 text-center">Qty</th><th className="p-2 text-right">Actions</th></tr></thead>
+                                    <tbody>
+                                        {request.items.map(item => {
+                                            const remaining = item.quantity - (item.returned || 0) - (item.missing || 0) - (item.damaged || 0) - (item.consumed || 0);
+                                            const isConsumable = item.type.includes('Consumable');
+                                            const assignments = item.assignments || [];
+                                            const totalAssigned = assignments.reduce((s, a) => s + a.qty, 0);
+                                            const unassigned = item.quantity - totalAssigned;
+                                            const inputState = assignInputs[item.id] || { person: '', qty: 1 };
+
+                                            return (
+                                                <tr key={item.id} className="border-b align-top">
+                                                    <td className="p-2 font-medium">
+                                                        {item.name}
+                                                        <div className="flex gap-2 text-xs mt-1 flex-wrap">
+                                                            {item.returned > 0 && <span className="text-emerald-600">Ret: {item.returned}</span>}
+                                                            {item.missing > 0 && <span className="text-rose-600">Mis: {item.missing}</span>}
+                                                            {item.damaged > 0 && <span className="text-amber-600">Dmg: {item.damaged}</span>}
+                                                            {item.consumed > 0 && <span className="text-gray-500">Used: {item.consumed}</span>}
+                                                        </div>
+
+                                                        {/* Assignments display — visible to all roles */}
+                                                        {canViewAssignments && assignments.length > 0 && (
+                                                            <div className="mt-2 space-y-1">
+                                                                <div className="text-xs font-bold uppercase text-gray-400">Assigned To:</div>
+                                                                {assignments.map(a => (
+                                                                    <div key={a.person} className="flex items-center gap-2 text-xs bg-brand-light/5 border border-brand-light/20 rounded-lg px-2 py-1">
+                                                                        <Icon name="user" className="w-3 h-3 text-brand-light" />
+                                                                        <span className="font-medium text-brand-dark">{a.person}</span>
+                                                                        <span className="text-gray-400">× {a.qty}</span>
+                                                                        {canAssign && (
+                                                                            <button onClick={() => onRemoveAssignment(request.id, item.id, a.person)} className="ml-auto text-rose-400 hover:text-rose-600">
+                                                                                <Icon name="x" className="w-3 h-3" />
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                ))}
+                                                                {unassigned > 0 && <div className="text-xs text-amber-600 font-medium">{unassigned} unassigned</div>}
+                                                                {unassigned <= 0 && <div className="text-xs text-emerald-600 font-medium">All assigned ✓</div>}
+                                                            </div>
+                                                        )}
+
+                                                        {/* Assignment form — only for Project Manager after approval */}
+                                                        {canAssign && unassigned > 0 && (
+                                                            <div className="mt-2 flex gap-1 items-center">
+                                                                <input
+                                                                    placeholder="Name"
+                                                                    className="flex-1 p-1 border rounded text-xs"
+                                                                    value={inputState.person}
+                                                                    onChange={e => setAssignInputs(prev => ({ ...prev, [item.id]: { ...inputState, person: e.target.value } }))}
+                                                                    onKeyDown={e => e.key === 'Enter' && handleAssignSubmit(item.id)}
+                                                                />
+                                                                <input
+                                                                    type="number"
+                                                                    min="1"
+                                                                    max={unassigned}
+                                                                    className="w-12 p-1 border rounded text-xs text-center"
+                                                                    value={inputState.qty}
+                                                                    onChange={e => setAssignInputs(prev => ({ ...prev, [item.id]: { ...inputState, qty: Math.min(parseInt(e.target.value) || 1, unassigned) } }))}
+                                                                />
+                                                                <button onClick={() => handleAssignSubmit(item.id)} className="bg-brand-light/10 text-brand-dark p-1 rounded text-xs font-bold hover:bg-brand-light/20">
+                                                                    <Icon name="user-plus" className="w-3 h-3" />
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                    <td className="p-2 text-center font-bold">{item.quantity}</td>
+                                                    <td className="p-2 text-right">
+                                                        {isManager && remaining > 0 && (
+                                                            <div className="flex justify-end gap-1">
+                                                                {!isConsumable && (
+                                                                    <>
+                                                                        <button onClick={() => onItemAction(request, item.id, 1, 'RETURN')} className="bg-emerald-100 text-emerald-700 p-1 rounded text-xs">Ret</button>
+                                                                        <button onClick={() => onItemAction(request, item.id, 1, 'MISSING')} className="bg-rose-100 text-rose-700 p-1 rounded text-xs">Mis</button>
+                                                                        <button onClick={() => onItemAction(request, item.id, 1, 'DAMAGED')} className="bg-amber-100 text-amber-700 p-1 rounded text-xs">Dmg</button>
+                                                                    </>
+                                                                )}
+                                                                {isConsumable && (
+                                                                    <button onClick={() => onItemAction(request, item.id, 1, 'CONSUMED')} className="bg-gray-100 text-gray-700 p-1 rounded text-xs">Used</button>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div className="space-y-4">
+                                <div className="bg-slate-50 p-4 rounded-xl border">
+                                    <h3 className="font-bold text-xs uppercase text-gray-500 mb-2">Workflow</h3>
+                                    <div className="space-y-2">
+                                        {isManager && request.status === STATUS.PENDING && <Button className="w-full" onClick={() => onStatusChange(request, STATUS.PRE_APPROVED)}>Pre-Approve</Button>}
+                                        {user.role === ROLES.OPS && request.status === STATUS.PRE_APPROVED && <Button className="w-full" onClick={() => onStatusChange(request, STATUS.APPROVED)}>Approve</Button>}
+                                        {isManager && request.status === STATUS.APPROVED && <Button className="w-full" onClick={() => onStatusChange(request, STATUS.ACTIVE)}>Release (Active)</Button>}
+                                        {isManager && request.status === STATUS.ACTIVE && <Button variant="success" className="w-full" onClick={() => onStatusChange(request, STATUS.COMPLETED)}>Complete</Button>}
+                                    </div>
+                                </div>
+
+                                {/* Assignment Info Summary for sidebar */}
+                                {canViewAssignments && [STATUS.APPROVED, STATUS.ACTIVE, STATUS.COMPLETED].includes(request.status) && (
+                                    <div className="bg-brand-light/5 border border-brand-light/20 p-4 rounded-xl">
+                                        <h3 className="font-bold text-xs uppercase text-brand-dark mb-3 flex items-center gap-1">
+                                            <Icon name="users" className="w-3.5 h-3.5" /> Team Assignments
+                                        </h3>
+                                        {(() => {
+                                            const allAssignments = {};
+                                            request.items.forEach(item => {
+                                                (item.assignments || []).forEach(a => {
+                                                    if (!allAssignments[a.person]) allAssignments[a.person] = [];
+                                                    allAssignments[a.person].push({ item: item.name, qty: a.qty });
+                                                });
+                                            });
+                                            const people = Object.entries(allAssignments);
+                                            if (people.length === 0) return <div className="text-xs text-gray-400">No assignments yet</div>;
+                                            return (
+                                                <div className="space-y-2">
+                                                    {people.map(([person, items]) => (
+                                                        <div key={person} className="bg-white rounded-lg p-2 border">
+                                                            <div className="font-bold text-sm text-brand-dark">{person}</div>
+                                                            {items.map((it, idx) => (
+                                                                <div key={idx} className="text-xs text-gray-500 ml-2">• {it.item} × {it.qty}</div>
+                                                            ))}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })()}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+
+</html>
